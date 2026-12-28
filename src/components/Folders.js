@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import Table from 'react-bootstrap/Table';
 import {Link} from "react-router-dom";
@@ -38,6 +38,8 @@ const Folders = () => {
     const [showModal, setShowModal] = useState(false);
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
     const [, setRotations] = useState(0); // re-renders with the new image URLs
+    const deleteButtonRef = useRef(null);
+    const likeButtonRef = useRef(null);
     const [activeFilters, setActiveFilters] = useState(new Set());
 
 
@@ -99,6 +101,10 @@ const Folders = () => {
                 setCurrentImageIndex((prevIndex) => (prevIndex - 1 + imageCount) % imageCount);
             } else if (event.key === 'Escape') {
                 setShowModal(false);
+            } else if (!event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                // event.code is the physical key, so it works in any keyboard layout.
+                if (event.code === 'KeyD') deleteButtonRef.current?.click();
+                else if (event.code === 'KeyE') likeButtonRef.current?.click();
             }
         };
         window.addEventListener('keydown', handleKeyDown);
@@ -285,11 +291,15 @@ const Folders = () => {
                         </button>
                         <RotateButtons name={currentKey} onRotated={() => setRotations((count) => count + 1)} />
                         <button
+                            ref={likeButtonRef}
+                            title="Like (E)"
                             className={`btn btn-sm ${currentAction.like ? "btn-success" : "btn-outline-secondary"}`}
                             onClick={() => handleAction(currentKey, "like")}>
                             Like
                         </button>
                         <button
+                            ref={deleteButtonRef}
+                            title="Delete (D)"
                             className={`btn btn-sm ${currentAction.delete ? "btn-danger" : "btn-outline-secondary"}`}
                             onClick={() => handleAction(currentKey, "del")}>
                             Del

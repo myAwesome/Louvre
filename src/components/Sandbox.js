@@ -1,6 +1,8 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import {useParams} from 'react-router-dom';
+import {assetUrl} from '../assets';
+import RotateButtons from './RotateButtons';
 
  const FOLDER = "300"
 
@@ -11,6 +13,9 @@ const Sandbox = () => {
     const [loading, setLoading] = useState(true);
     const [showModal, setShowModal] = useState(false);
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
+    const [, setRotations] = useState(0); // re-renders with the new image URLs
+    const deleteButtonRef = useRef(null);
+    const likeButtonRef = useRef(null);
     const {id} = useParams();
     const isBookPage = id === "book";
 
@@ -47,6 +52,10 @@ const Sandbox = () => {
                 setCurrentImageIndex((prev) => (prev - 1 + images.length) % images.length);
             } else if (event.key === 'Escape') {
                 setShowModal(false);
+            } else if (!event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                // event.code is the physical key, so it works in any keyboard layout.
+                if (event.code === 'KeyD') deleteButtonRef.current?.click();
+                else if (event.code === 'KeyE') likeButtonRef.current?.click();
             }
         };
         window.addEventListener('keydown', handleKeyDown);
@@ -122,7 +131,7 @@ const Sandbox = () => {
                             <div
                                 className="gallery-thumb"
                                 onClick={() => openModal(index)}
-                                style={{ backgroundImage: `url("/assets/${FOLDER}/${img.name}")` }}
+                                style={{ backgroundImage: `url("${assetUrl(FOLDER, img.name)}")` }}
                             >
                                 <span className="gallery-thumb-rank">{action.rank || 0}</span>
                             </div>
@@ -207,7 +216,7 @@ const Sandbox = () => {
                     <div className="modal-media" onClick={(e) => e.stopPropagation()}>
                         <img
                             className="modal-img"
-                            src={`/assets/origin/${currentImage?.name}`}
+                            src={assetUrl("origin", currentKey)}
                             alt="Фото"
                         />
                         <span className="modal-rank-badge">
@@ -225,14 +234,19 @@ const Sandbox = () => {
                             onClick={() => handleOpenItem(currentKey, "photoshop")}>
                             PS
                         </button>
+                        <RotateButtons name={currentKey} onRotated={() => setRotations((count) => count + 1)} />
                         {!isBookPage && (
                             <>
                                 <button
+                                    ref={likeButtonRef}
+                                    title="Like (E)"
                                     className={`btn btn-sm ${currentAction.like ? "btn-success" : "btn-outline-secondary"}`}
                                     onClick={() => handleAction(currentKey, "like")}>
                                     Like
                                 </button>
                                 <button
+                                    ref={deleteButtonRef}
+                                    title="Delete (D)"
                                     className={`btn btn-sm ${currentAction.delete ? "btn-danger" : "btn-outline-secondary"}`}
                                     onClick={() => handleAction(currentKey, "del")}>
                                     Del

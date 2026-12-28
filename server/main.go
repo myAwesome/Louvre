@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -14,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -297,6 +301,91 @@ func countActions(path string) (map[string]int64, error) {
 	counts["book"] = bookCount
 
 	return counts, nil
+}
+
+// DuplicateGroup holds files that share the same base name and size.
+type DuplicateGroup struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Items []Act  `json:"items"`
+}
+
+// findDuplicates matches by name and size rather than by content hash, so copies
+// that differ only in same-length metadata (e.g. EXIF orientation) are found too.
+func findDuplicates(c *gin.Context) {
+	type fileKey struct {
+		name string
+		size int64
+	}
+	pathsByKey := map[fileKey][]string{}
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || d.Name() == ".DS_Store" {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		relPath, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		key := fileKey{d.Name(), info.Size()}
+		pathsByKey[key] = append(pathsByKey[key], relPath)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	var names []string
+	for _, paths := range pathsByKey {
+		if len(paths) > 1 {
+			names = append(names, paths...)
+		}
+	}
+
+	groups := []DuplicateGroup{}
+	if len(names) == 0 {
+		c.JSON(http.StatusOK, groups)
+		return
+	}
+
+	var acts []Act
+	if err := db.Where("name IN ?", names).Find(&acts).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	actByName := make(map[string]Act, len(acts))
+	for _, act := range acts {
+		actByName[act.Name] = act
+	}
+
+	for key, paths := range pathsByKey {
+		if len(paths) < 2 {
+			continue
+		}
+		group := DuplicateGroup{Name: key.name, Size: key.size}
+		for _, path := range paths {
+			act, ok := actByName[path]
+			if !ok {
+				act = Act{Name: path}
+			}
+			group.Items = append(group.Items, act)
+		}
+		groups = append(groups, group)
+	}
+	// Order by the first copy's path so that copies from one folder stay together.
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i].Items[0].Name < groups[j].Items[0].Name
+	})
+
+	c.JSON(http.StatusOK, groups)
 }
 
 func trashBin(c *gin.Context) {
@@ -586,6 +675,8 @@ func moveAllToGP(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "All GP files moved successfully"})
 }
 
+const thumbSize = 300
+
 // resizeToFit scales src down to fit within maxSize×maxSize, preserving aspect ratio.
 // Returns src unchanged if it already fits.
 func resizeToFit(src image.Image, maxSize int) image.Image {
@@ -625,38 +716,400 @@ func resizeToFit(src image.Image, maxSize int) image.Image {
 	return dst
 }
 
-func createThumbnail(srcPath, dstPath string, maxSize int) error {
-	f, err := os.Open(srcPath)
+// exifInfo describes where a JPEG stores its EXIF orientation.
+type exifInfo struct {
+	orientation int // 1..8; 1 when the tag is absent
+	valueOff    int // file offset of the tag's value, -1 when the tag is absent
+	order       binary.ByteOrder
+	segStart    int // file offset of the EXIF segment, -1 when there is none
+	segEnd      int
+	insertAt    int // where a new EXIF segment can be inserted
+}
+
+const (
+	orientationTag = 0x0112
+	exifHeader     = "Exif\x00\x00"
+)
+
+// parseExif only needs the leading part of the file, up to the EXIF segment.
+func parseExif(b []byte) (exifInfo, error) {
+	info := exifInfo{orientation: 1, valueOff: -1, segStart: -1, insertAt: 2}
+	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
+		return info, fmt.Errorf("not a JPEG")
+	}
+
+	for i := 2; i+4 <= len(b) && b[i] == 0xff; {
+		marker := b[i+1]
+		if marker == 0xff { // fill byte
+			i++
+			continue
+		}
+		if marker == 0xda || marker == 0xd9 { // image data or end of image
+			break
+		}
+		end := i + 2 + int(binary.BigEndian.Uint16(b[i+2:]))
+		if end < i+4 || end > len(b) {
+			return info, fmt.Errorf("malformed JPEG segment")
+		}
+		if marker == 0xe0 && i == 2 {
+			info.insertAt = end
+		}
+		if marker != 0xe1 || !bytes.HasPrefix(b[i+4:end], []byte(exifHeader)) {
+			i = end
+			continue
+		}
+
+		tiffOff := i + 4 + len(exifHeader)
+		tiff := b[tiffOff:end]
+		switch {
+		case bytes.HasPrefix(tiff, []byte("II*\x00")):
+			info.order = binary.LittleEndian
+		case bytes.HasPrefix(tiff, []byte("MM\x00*")):
+			info.order = binary.BigEndian
+		default:
+			return info, fmt.Errorf("malformed EXIF header")
+		}
+		if len(tiff) < 8 {
+			return info, fmt.Errorf("malformed EXIF header")
+		}
+		ifd := int(info.order.Uint32(tiff[4:]))
+		if ifd < 8 || ifd+2 > len(tiff) {
+			return info, fmt.Errorf("malformed EXIF directory")
+		}
+		count := int(info.order.Uint16(tiff[ifd:]))
+		if ifd+2+count*12+4 > len(tiff) {
+			return info, fmt.Errorf("malformed EXIF directory")
+		}
+		info.segStart, info.segEnd = i, end
+
+		for k := 0; k < count; k++ {
+			entry := ifd + 2 + k*12
+			if info.order.Uint16(tiff[entry:]) != orientationTag {
+				continue
+			}
+			if info.order.Uint16(tiff[entry+2:]) != 3 { // SHORT
+				return info, fmt.Errorf("unexpected EXIF orientation type")
+			}
+			info.valueOff = tiffOff + entry + 8
+			if v := int(info.order.Uint16(tiff[entry+8:])); v >= 1 && v <= 8 {
+				info.orientation = v
+			}
+			break
+		}
+		return info, nil
+	}
+	return info, nil
+}
+
+// addOrientationTag returns a copy of the JPEG with an orientation tag added.
+// It must only be used when the tag is absent (info.valueOff < 0).
+func addOrientationTag(b []byte, info exifInfo, orientation int) ([]byte, error) {
+	start, end := info.insertAt, info.insertAt
+	order := info.order
+	var tiff, entries, next []byte
+
+	if info.segStart < 0 {
+		order = binary.BigEndian
+		tiff = []byte("MM\x00*\x00\x00\x00\x00")
+		next = make([]byte, 4)
+	} else {
+		start, end = info.segStart, info.segEnd
+		tiff = append(tiff, b[start+4+len(exifHeader):end]...)
+		ifd := int(order.Uint32(tiff[4:]))
+		size := int(order.Uint16(tiff[ifd:])) * 12
+		entries = append(entries, tiff[ifd+2:ifd+2+size]...)
+		next = append(next, tiff[ifd+2+size:ifd+2+size+4]...)
+	}
+
+	entry := make([]byte, 12)
+	order.PutUint16(entry[0:], orientationTag)
+	order.PutUint16(entry[2:], 3)
+	order.PutUint32(entry[4:], 1)
+	order.PutUint16(entry[8:], uint16(orientation))
+
+	pos := 0 // entries are sorted by tag
+	for pos < len(entries) && order.Uint16(entries[pos:]) < orientationTag {
+		pos += 12
+	}
+
+	// Write the extended directory after the existing data instead of growing it
+	// in place, so that every offset already stored in the EXIF block stays valid.
+	if len(tiff)%2 != 0 {
+		tiff = append(tiff, 0)
+	}
+	order.PutUint32(tiff[4:], uint32(len(tiff)))
+	count := make([]byte, 2)
+	order.PutUint16(count, uint16(len(entries)/12+1))
+	tiff = append(tiff, count...)
+	tiff = append(tiff, entries[:pos]...)
+	tiff = append(tiff, entry...)
+	tiff = append(tiff, entries[pos:]...)
+	tiff = append(tiff, next...)
+
+	segLen := 2 + len(exifHeader) + len(tiff)
+	if segLen > 0xffff {
+		return nil, fmt.Errorf("EXIF segment is too large")
+	}
+	out := make([]byte, 0, len(b)+segLen+2)
+	out = append(out, b[:start]...)
+	out = append(out, 0xff, 0xe1, byte(segLen>>8), byte(segLen))
+	out = append(out, exifHeader...)
+	out = append(out, tiff...)
+	return append(out, b[end:]...), nil
+}
+
+// rotateOrientation returns the EXIF orientation after a 90° turn.
+func rotateOrientation(orientation int, clockwise bool) int {
+	for _, cycle := range [][]int{{1, 6, 3, 8}, {2, 7, 4, 5}} { // clockwise order
+		for i, v := range cycle {
+			if v != orientation {
+				continue
+			}
+			if clockwise {
+				return cycle[(i+1)%4]
+			}
+			return cycle[(i+3)%4]
+		}
+	}
+	return orientation
+}
+
+// applyOrientation turns stored pixels into the upright image.
+func applyOrientation(src image.Image, orientation int) image.Image {
+	if orientation < 2 || orientation > 8 {
+		return src
+	}
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	dstW, dstH := w, h
+	if orientation >= 5 {
+		dstW, dstH = h, w
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		for x := 0; x < dstW; x++ {
+			var sx, sy int
+			switch orientation {
+			case 2:
+				sx, sy = w-1-x, y
+			case 3:
+				sx, sy = w-1-x, h-1-y
+			case 4:
+				sx, sy = x, h-1-y
+			case 5:
+				sx, sy = y, x
+			case 6:
+				sx, sy = y, h-1-x
+			case 7:
+				sx, sy = w-1-y, h-1-x
+			case 8:
+				sx, sy = w-1-y, x
+			}
+			dst.Set(x, y, src.At(bounds.Min.X+sx, bounds.Min.Y+sy))
+		}
+	}
+	return dst
+}
+
+// writeFileAtomic replaces path in one step, so a failure never leaves a partial file.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	src, format, err := image.Decode(f)
-	if err != nil {
-		return fmt.Errorf("decode: %w", err)
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
 
-	thumb := resizeToFit(src, maxSize)
+func encodeThumbnail(thumb image.Image, format string) ([]byte, error) {
+	var buf bytes.Buffer
+	var err error
+	if format == "png" {
+		err = png.Encode(&buf, thumb)
+	} else {
+		err = jpeg.Encode(&buf, thumb, &jpeg.Options{Quality: 85})
+	}
+	return buf.Bytes(), err
+}
 
+func renderThumbnail(data []byte, orientation, maxSize int) ([]byte, error) {
+	src, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	return encodeThumbnail(applyOrientation(resizeToFit(src, maxSize), orientation), format)
+}
+
+func writeThumbnail(dstPath string, thumb []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
 		return err
 	}
+	return writeFileAtomic(dstPath, thumb, 0644)
+}
 
-	out, err := os.Create(dstPath)
+func createThumbnail(srcPath, dstPath string, maxSize int) error {
+	data, err := os.ReadFile(srcPath)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	if format == "png" {
-		return png.Encode(out, thumb)
+	info, _ := parseExif(data) // unreadable EXIF means the default orientation
+	thumb, err := renderThumbnail(data, info.orientation, maxSize)
+	if err != nil {
+		return err
 	}
-	return jpeg.Encode(out, thumb, &jpeg.Options{Quality: 85})
+	return writeThumbnail(dstPath, thumb)
+}
+
+// fixThumbOrientation turns a thumbnail that was made without regard to EXIF
+// orientation upright, and reports whether it had to. Such a thumbnail still has
+// the proportions of the stored pixels rather than those of the upright photo.
+func fixThumbOrientation(srcPath, thumbPath string) (bool, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f, 256<<10))
+	if err != nil {
+		return false, err
+	}
+	info, err := parseExif(head)
+	if err != nil || info.orientation < 5 {
+		return false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	srcSize, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return false, err
+	}
+
+	data, err := os.ReadFile(thumbPath)
+	if err != nil {
+		return false, err
+	}
+	thumb, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false, err
+	}
+	size := thumb.Bounds()
+	sideways := (srcSize.Width > srcSize.Height && size.Dx() > size.Dy()) ||
+		(srcSize.Width < srcSize.Height && size.Dx() < size.Dy())
+	if !sideways {
+		return false, nil
+	}
+	fixed, err := encodeThumbnail(applyOrientation(thumb, info.orientation), format)
+	if err != nil {
+		return false, err
+	}
+	return true, writeThumbnail(thumbPath, fixed)
+}
+
+// rotateMu keeps quick repeated clicks from reading the same orientation twice.
+var rotateMu sync.Mutex
+
+func rotatePhoto(path, thumbPath string, clockwise bool) (int, error) {
+	rotateMu.Lock()
+	defer rotateMu.Unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	info, err := parseExif(data)
+	if err != nil {
+		return 0, err
+	}
+	orientation := rotateOrientation(info.orientation, clockwise)
+
+	// Render first: a photo that cannot be decoded is left untouched.
+	thumb, err := renderThumbnail(data, orientation, thumbSize)
+	if err != nil {
+		return 0, err
+	}
+
+	if info.valueOff >= 0 {
+		// Only the two bytes of the tag change; the file itself stays in place.
+		value := make([]byte, 2)
+		info.order.PutUint16(value, uint16(orientation))
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return 0, err
+		}
+		_, err = f.WriteAt(value, int64(info.valueOff))
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		stat, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		updated, err := addOrientationTag(data, info, orientation)
+		if err != nil {
+			return 0, err
+		}
+		if err := writeFileAtomic(path, updated, stat.Mode().Perm()); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := writeThumbnail(thumbPath, thumb); err != nil {
+		return 0, fmt.Errorf("photo rotated, but its thumbnail was not updated: %w", err)
+	}
+	return orientation, nil
+}
+
+func rotateItem(c *gin.Context) {
+	name := c.Query("name")
+	direction := c.Query("direction")
+	if direction != "left" && direction != "right" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "direction must be left or right"})
+		return
+	}
+	safePath, err := validateItemPath(name)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid path"})
+		return
+	}
+	if ext := strings.ToLower(filepath.Ext(safePath)); ext != ".jpg" && ext != ".jpeg" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "only JPEG photos can be rotated"})
+		return
+	}
+	relPath, err := filepath.Rel(dir, safePath)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid path"})
+		return
+	}
+
+	orientation, err := rotatePhoto(safePath, filepath.Join(thumbsDir, relPath), direction == "right")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"orientation": orientation})
 }
 
 func generateThumbs(c *gin.Context) {
-	var generated, skipped int
+	var generated, fixed, skipped int
 	var errs []string
 
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -676,11 +1129,18 @@ func generateThumbs(c *gin.Context) {
 		thumbPath := filepath.Join(thumbsDir, relPath)
 
 		if _, statErr := os.Stat(thumbPath); statErr == nil {
-			skipped++
+			wasFixed, err := fixThumbOrientation(path, thumbPath)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", relPath, err))
+			} else if wasFixed {
+				fixed++
+			} else {
+				skipped++
+			}
 			return nil
 		}
 
-		if err := createThumbnail(path, thumbPath, 300); err != nil {
+		if err := createThumbnail(path, thumbPath, thumbSize); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", relPath, err))
 			return nil
 		}
@@ -695,6 +1155,7 @@ func generateThumbs(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"generated": generated,
+		"fixed":     fixed,
 		"skipped":   skipped,
 		"errors":    errs,
 	})
@@ -724,6 +1185,7 @@ func main() {
 	r.Use(authMiddleware())
 
 	r.GET("/scan", scanFolder)
+	r.GET("/duplicates", findDuplicates)
 	r.GET("/trash-bin", trashBin)
 	r.GET("/all-gp", showAllGP)
 	r.GET("/move-gp", moveAllToGP)
@@ -736,6 +1198,7 @@ func main() {
 	r.GET("/actions", getActionsByYear)
 	r.POST("/actions", postOrUpdateAction)
 	r.POST("/generate-thumbs", generateThumbs)
+	r.POST("/rotate", rotateItem)
 
 	r.Run(":" + port)
 }

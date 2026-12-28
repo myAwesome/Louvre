@@ -80,6 +80,7 @@ foto-ill/
 │   └── components/
 │       ├── Folders.js    # Gallery browser with tagging
 │       ├── Bin.js        # Trash bin
+│       ├── Duplicates.js # Files with the same name and size
 │       └── Sandbox.js    # Collections (GP / Liked / Nomad)
 ├── server/
 │   ├── main.go           # Gin API server
@@ -99,6 +100,7 @@ foto-ill/
 | `GET` | `/scan?path=` | List files/folders at path |
 | `GET` | `/actions?path=` | Get tags for items in path |
 | `POST` | `/actions?name=&action=` | Set tag (`like`, `del`, `gp`, `nomad`, `up`, `down`, `rank`) |
+| `GET` | `/duplicates` | Groups of files with the same name and size |
 | `GET` | `/trash-bin` | List deleted items |
 | `GET` | `/empty` | Permanently delete trash |
 | `GET` | `/all-gp` | All GP-tagged items |
@@ -106,6 +108,8 @@ foto-ill/
 | `GET` | `/all-nomad` | All nomad items |
 | `GET` | `/open-item?name=` | Open file in default app |
 | `GET` | `/photoshop?name=` | Open file in Photoshop 2025 |
+| `POST` | `/generate-thumbs` | Create missing thumbnails and turn sideways ones upright |
+| `POST` | `/rotate?name=&direction=` | Rotate a JPEG `left` or `right` via its EXIF orientation (no re-encoding) |
 | `GET` | `/move-gp` | Move GP files to GP folder |
 
 Requests with `API_KEY` set require the `X-API-Key` header.
