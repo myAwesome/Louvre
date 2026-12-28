@@ -3,6 +3,7 @@ import './App.css';
 import { BrowserRouter as Router, Link, Route, Routes } from "react-router-dom";
 
 import Bin from "./components/Bin";
+import Duplicates from "./components/Duplicates";
 import Folders from "./components/Folders";
 import Sandbox from "./components/Sandbox";
 
@@ -36,7 +37,6 @@ function App() {
     } catch (error) {
       console.error("Action failed:", error.message);
     }
-
   };
 
   return (
@@ -54,6 +54,8 @@ function App() {
             <Link to={`/sandbox/nomad`}>Nomad</Link>
             <span className="sep">·</span>
             <Link to={`/sandbox/book`}>Book</Link>
+            <span className="sep">·</span>
+            <Link to={`/duplicates`}>Duplicates</Link>
 
             <span className="sep">·</span>
 
@@ -75,6 +77,7 @@ function App() {
               <Route path="/root" element={<Folders />} />
               <Route path="/folders/:id" element={<Folders />} />
               <Route path="/bin" element={<Bin />} />
+              <Route path="/duplicates" element={<Duplicates />} />
               <Route path="/sandbox/:id" element={<Sandbox />} />
             </Routes>
           </div>

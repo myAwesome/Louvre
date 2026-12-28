@@ -3,6 +3,8 @@ import 'bootstrap/dist/css/bootstrap.min.css';
 import Table from 'react-bootstrap/Table';
 import {Link} from "react-router-dom";
 import {useParams} from 'react-router-dom';
+import {assetUrl} from '../assets';
+import RotateButtons from './RotateButtons';
 
 const FOLDER = "300"
 
@@ -35,6 +37,7 @@ const Folders = () => {
     const [loading, setLoading] = useState(true);
     const [showModal, setShowModal] = useState(false);
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
+    const [, setRotations] = useState(0); // re-renders with the new image URLs
     const [activeFilters, setActiveFilters] = useState(new Set());
 
 
@@ -63,21 +66,44 @@ const Folders = () => {
             .catch((error) => console.error('Помилка при завантаженні actions:', error));
     }, [path]);
 
+    const filteredData = data.filter(img => {
+        if (img.isDir) return false;
+        if (activeFilters.size === 0) return true;
+        const action = actionsData[`${path}/${img.name}`] || {};
+        if (activeFilters.has('unmarked')) {
+            if (!action.nomad && !action.like && !action.delete && !action.gp && !action.book) return true;
+        }
+        if (activeFilters.has('like') && action.like) return true;
+        if (activeFilters.has('gp') && action.gp) return true;
+        if (activeFilters.has('nomad') && action.nomad) return true;
+        if (activeFilters.has('book') && action.book) return true;
+        return false;
+    });
+
+    const imageCount = filteredData.length;
+
+    // Re-tagging the open image can drop it from the active filter and shrink the list.
+    useEffect(() => {
+        if (!showModal) return;
+        if (imageCount === 0) setShowModal(false);
+        else if (currentImageIndex >= imageCount) setCurrentImageIndex(imageCount - 1);
+    }, [showModal, imageCount, currentImageIndex]);
+
     useEffect(() => {
         const handleKeyDown = (event) => {
-            if (!showModal) return;
+            if (!showModal || imageCount === 0) return;
 
             if (event.key === 'ArrowRight') {
-                setCurrentImageIndex((prevIndex) => (prevIndex + 1) % data.length);
+                setCurrentImageIndex((prevIndex) => (prevIndex + 1) % imageCount);
             } else if (event.key === 'ArrowLeft') {
-                setCurrentImageIndex((prevIndex) => (prevIndex - 1 + data.length) % data.length);
+                setCurrentImageIndex((prevIndex) => (prevIndex - 1 + imageCount) % imageCount);
             } else if (event.key === 'Escape') {
                 setShowModal(false);
             }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [showModal, data.length]);
+    }, [showModal, imageCount]);
 
     const openModal = (index) => {
         setCurrentImageIndex(index);
@@ -118,20 +144,6 @@ const Folders = () => {
             return next;
         });
     };
-
-    const filteredData = data.filter(img => {
-        if (img.isDir) return false;
-        if (activeFilters.size === 0) return true;
-        const action = actionsData[`${path}/${img.name}`] || {};
-        if (activeFilters.has('unmarked')) {
-            if (!action.nomad && !action.like && !action.delete && !action.gp && !action.book) return true;
-        }
-        if (activeFilters.has('like') && action.like) return true;
-        if (activeFilters.has('gp') && action.gp) return true;
-        if (activeFilters.has('nomad') && action.nomad) return true;
-        if (activeFilters.has('book') && action.book) return true;
-        return false;
-    });
 
     const currentImage = filteredData[currentImageIndex];
     const currentKey = currentImage ? `${path}/${currentImage.name}` : "";
@@ -213,7 +225,7 @@ const Folders = () => {
                             <div
                                 className="gallery-thumb"
                                 onClick={() => openModal(index)}
-                                style={{ backgroundImage: `url("/assets/${FOLDER}/${path}/${img.name}")` }}
+                                style={{ backgroundImage: `url("${assetUrl(FOLDER, key)}")` }}
                             />
                             <div className="card-actions">
                                 {isNonJpg && <span className="card-ext">{ext}</span>}
@@ -252,12 +264,12 @@ const Folders = () => {
                 })}
             </div>
 
-            {showModal && (
+            {showModal && currentImage && (
                 <div className="modal-overlay" onClick={closeModal}>
                     <img
                         onClick={(e) => e.stopPropagation()}
                         className="modal-img"
-                        src={`/assets/origin/${path}/${currentImage?.name}`}
+                        src={assetUrl("origin", currentKey)}
                         alt="Фото"
                     />
                     <div className="modal-actions" onClick={(e) => e.stopPropagation()}>
@@ -271,6 +283,7 @@ const Folders = () => {
                             onClick={() => handleOpenItem(currentKey, "photoshop")}>
                             PS
                         </button>
+                        <RotateButtons name={currentKey} onRotated={() => setRotations((count) => count + 1)} />
                         <button
                             className={`btn btn-sm ${currentAction.like ? "btn-success" : "btn-outline-secondary"}`}
                             onClick={() => handleAction(currentKey, "like")}>
