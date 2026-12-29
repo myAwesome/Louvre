@@ -102,7 +102,7 @@ foto-ill/
 | `POST` | `/actions?name=&action=` | Set tag (`like`, `del`, `gp`, `nomad`, `up`, `down`, `rank`) |
 | `GET` | `/duplicates` | Groups of files with the same name and size |
 | `GET` | `/trash-bin` | List deleted items |
-| `GET` | `/empty` | Permanently delete trash |
+| `POST` | `/empty` | Move the trash-bin photos with the given `ids` (JSON body) to the macOS Trash |
 | `GET` | `/all-gp` | All GP-tagged items |
 | `GET` | `/all-liked` | All liked items |
 | `GET` | `/all-nomad` | All nomad items |

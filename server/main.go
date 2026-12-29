@@ -398,28 +398,111 @@ func trashBin(c *gin.Context) {
 	c.JSON(http.StatusOK, actions)
 }
 
+// trashScript moves each path to the macOS Trash and prints a JSON array with an
+// error message, or an empty string, per path.
+const trashScript = `function run(paths) {
+	ObjC.import("Foundation");
+	return JSON.stringify(paths.map((path) => {
+		const error = $();
+		const url = $.NSURL.fileURLWithPath(path);
+		const ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, null, error);
+		return ok ? "" : ObjC.unwrap(error.localizedDescription) || "unknown error";
+	}));
+}`
+
+func moveToTrash(paths []string) ([]string, error) {
+	args := append([]string{"-l", "JavaScript", "-e", trashScript}, paths...)
+	out, err := exec.Command("osascript", args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("cannot move files to the Trash: %w", err)
+	}
+	var messages []string
+	if err := json.Unmarshal(out, &messages); err != nil || len(messages) != len(paths) {
+		return nil, fmt.Errorf("unexpected response while moving files to the Trash")
+	}
+	return messages, nil
+}
+
+// trashPhotos moves the photos to the Trash with the given function and removes
+// their thumbnails. It returns the ids that are gone from disk, including photos
+// that were already missing, and the errors for those that are not.
+func trashPhotos(acts []Act, move func([]string) ([]string, error)) (gone []uint, errs []string) {
+	var pending []Act
+	var paths []string
+	finish := func(act Act, path string) {
+		gone = append(gone, act.ID)
+		if relPath, err := filepath.Rel(dir, path); err == nil {
+			_ = os.Remove(filepath.Join(thumbsDir, relPath)) // can be generated again
+		}
+	}
+
+	for _, act := range acts {
+		path, err := validateItemPath(act.Name)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", act.Name, err))
+			continue
+		}
+		info, err := os.Lstat(path)
+		switch {
+		case os.IsNotExist(err):
+			finish(act, path)
+		case err != nil:
+			errs = append(errs, fmt.Sprintf("%s: %v", act.Name, err))
+		case info.IsDir():
+			errs = append(errs, fmt.Sprintf("%s: is a folder", act.Name))
+		default:
+			pending = append(pending, act)
+			paths = append(paths, path)
+		}
+	}
+
+	const batchSize = 200 // keeps the command line short
+	for start := 0; start < len(paths); start += batchSize {
+		end := start + batchSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		messages, err := move(paths[start:end])
+		if err != nil {
+			errs = append(errs, err.Error())
+			break
+		}
+		for i, message := range messages {
+			if message != "" {
+				errs = append(errs, fmt.Sprintf("%s: %s", pending[start+i].Name, message))
+				continue
+			}
+			finish(pending[start+i], paths[start+i])
+		}
+	}
+	return gone, errs
+}
+
+// emptyTrashBin only touches the requested ids, so photos marked after the user
+// confirmed the list are not removed along with it.
 func emptyTrashBin(c *gin.Context) {
-	var actions []Act
-	result := db.Where("`delete` = 1").Find(&actions)
-	if result.Error != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": result.Error.Error()})
+	var req struct {
+		IDs []uint `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ids are required"})
 		return
 	}
-	// Видалення файлів
-	for _, act := range actions {
-		if err := DeleteFile(&act); err != nil {
+
+	var actions []Act
+	if err := db.Where("`delete` = 1 AND id IN ?", req.IDs).Find(&actions).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	gone, errs := trashPhotos(actions, moveToTrash)
+	if len(gone) > 0 {
+		if err := db.Where("id IN ?", gone).Delete(&Act{}).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 	}
-
-	// Видалення записів із БД
-	result = db.Where("`delete` = 1").Delete(&Act{})
-	if result.Error != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": result.Error.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "Trash bin emptied"})
+	c.JSON(http.StatusOK, gin.H{"removed": len(gone), "errors": errs})
 }
 
 func getActionsByYear(c *gin.Context) {
@@ -577,20 +660,6 @@ func applyAction(act *Act, action string) {
 	default:
 		// Невідомий action – нічого не робимо
 	}
-}
-
-// DeleteFile видаляє файл за вказаним шляхом
-func DeleteFile(act *Act) error {
-	safePath, err := validateItemPath(act.Name)
-	if err != nil {
-		fmt.Printf("invalid path for file %s: %v\n", act.Name, err)
-		return nil
-	}
-	fmt.Println("removing", safePath)
-	if err := os.Remove(safePath); err != nil {
-		fmt.Printf("не вдалося видалити файл %s\n", act.Name)
-	}
-	return nil
 }
 
 func copyFile(src, dst string) error {
@@ -1194,7 +1263,7 @@ func main() {
 	r.GET("/all-liked", showAllLiked)
 	r.GET("/all-nomad", showAllNomad)
 	r.GET("/all-book", showAllBook)
-	r.GET("/empty", emptyTrashBin)
+	r.POST("/empty", emptyTrashBin)
 	r.GET("/actions", getActionsByYear)
 	r.POST("/actions", postOrUpdateAction)
 	r.POST("/generate-thumbs", generateThumbs)
