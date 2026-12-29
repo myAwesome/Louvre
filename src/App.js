@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import './App.css';
-import { BrowserRouter as Router, Link, Route, Routes } from "react-router-dom";
+import { BrowserRouter as Router, Link, Navigate, Route, Routes } from "react-router-dom";
 
+import { API_BASE } from "./api";
 import Bin from "./components/Bin";
 import Duplicates from "./components/Duplicates";
 import Folders from "./components/Folders";
@@ -16,7 +17,6 @@ const getInitialTheme = () => {
 };
 
 function App() {
-  const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
   const [theme, setTheme] = useState(getInitialTheme);
   const [generateThumbsLoading, setGenerateThumbsLoading] = useState(false);
 
@@ -74,6 +74,7 @@ function App() {
           </nav>
           <div className="App">
             <Routes>
+              <Route path="/" element={<Navigate to="/root" replace />} />
               <Route path="/root" element={<Folders />} />
               <Route path="/folders/:id" element={<Folders />} />
               <Route path="/bin" element={<Bin />} />

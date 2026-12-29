@@ -1,12 +1,15 @@
 import React, {useEffect, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
+import Button from 'react-bootstrap/Button';
+import Modal from 'react-bootstrap/Modal';
+import {API_BASE} from '../api';
 import Thumb from './Thumb';
 
 const Bin = () => {
-    const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
     const [data, setData] = useState([]);
     const [loading, setLoading] = useState(true);
     const [errors, setErrors] = useState([]);
+    const [confirming, setConfirming] = useState(false);
 
 
     useEffect(() => {
@@ -28,8 +31,7 @@ const Bin = () => {
     }
 
     const handleEmptyAll = async () => {
-        if (!window.confirm(`Перемістити в Кошик macOS фото: ${data.length}?`)) return;
-
+        setConfirming(false);
         setErrors([]);
         setLoading(true);
         try {
@@ -53,10 +55,18 @@ const Bin = () => {
         return <p>Завантаження...</p>;
     }
     return (
-        <div>
+        <div className="gallery-wrap">
             <div>
                 <h4><b>{data.length}</b> Trash Bin</h4>
-                <button className=" btn btn-danger" disabled={data.length === 0} onClick={()=>handleEmptyAll()}>Empty All</button>
+                <button className=" btn btn-danger" disabled={data.length === 0} onClick={() => setConfirming(true)}>Empty All</button>
+                {/* Not window.confirm: the desktop app does not support it. */}
+                <Modal show={confirming} onHide={() => setConfirming(false)} centered>
+                    <Modal.Body>Перемістити в Кошик macOS фото: <b>{data.length}</b>?</Modal.Body>
+                    <Modal.Footer>
+                        <Button variant="secondary" onClick={() => setConfirming(false)}>Скасувати</Button>
+                        <Button variant="danger" onClick={handleEmptyAll}>Перемістити</Button>
+                    </Modal.Footer>
+                </Modal>
                 {errors.length > 0 && (
                     <div className="alert alert-danger mt-3" role="alert">
                         Не вдалося видалити:
@@ -67,9 +77,9 @@ const Bin = () => {
                 )}
                 <div style={{
                     display: "grid",
-                    gridTemplateColumns: "repeat(4, 1fr)",
+                    gridTemplateColumns: "repeat(auto-fit, 300px)",
                     gap: 40,
-                    justifyItems: "center",
+                    justifyContent: "center",
                     maxWidth: 1250,
                     margin: "auto"
                 }}>

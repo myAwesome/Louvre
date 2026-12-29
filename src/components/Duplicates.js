@@ -1,11 +1,18 @@
 import React, {useEffect, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
+import {API_BASE, IS_DESKTOP} from '../api';
 import {assetUrl} from '../assets';
 import Thumb from './Thumb';
 
-const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
 
 const formatSize = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const openOriginal = (event, name) => {
+    if (!IS_DESKTOP) return; // the browser follows the link
+    event.preventDefault();
+    fetch(`${API_BASE}/open-item?name=${encodeURIComponent(name)}`)
+        .catch((err) => console.error("Open failed:", err.message));
+};
+
 const getMarks = (item) => ["like", "gp", "nomad", "book"].filter((mark) => item[mark]);
 
 const Duplicates = () => {
@@ -56,7 +63,7 @@ const Duplicates = () => {
                         <div className="gallery-grid">
                             {group.items.map((item) => (
                                 <div key={item.name} className="gallery-card">
-                                    <a href={assetUrl("origin", item.name)} target="_blank" rel="noreferrer" title="Open original">
+                                    <a href={assetUrl("origin", item.name)} target="_blank" rel="noreferrer" title="Open original" onClick={(event) => openOriginal(event, item.name)}>
                                         <div className="gallery-thumb">
                                             <Thumb name={item.name} />
                                             <span className="gallery-thumb-rank">{item.rank || 0}</span>

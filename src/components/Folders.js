@@ -3,13 +3,14 @@ import 'bootstrap/dist/css/bootstrap.min.css';
 import Table from 'react-bootstrap/Table';
 import {Link} from "react-router-dom";
 import {useParams} from 'react-router-dom';
+import {API_BASE} from '../api';
 import {assetUrl} from '../assets';
 import {usePreloadedPhotos} from '../usePreloadedPhotos';
 import RotateButtons from './RotateButtons';
 import Thumb from './Thumb';
 
 const BreadcrumbLinks = ({ id }) => {
-    if (!id) return <Link to="/folders">root</Link>;
+    if (!id) return <Link to="/root">root</Link>;
     const parts = id.split("/");
     const links = [];
 
@@ -28,7 +29,6 @@ const BreadcrumbLinks = ({ id }) => {
 };
 
 const Folders = () => {
-    const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
     const {id} = useParams();
     const path = id || "";
 

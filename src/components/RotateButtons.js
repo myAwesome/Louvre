@@ -1,7 +1,6 @@
 import React, {useState} from 'react';
+import {API_BASE} from '../api';
 import {markAssetChanged} from '../assets';
-
-const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
 
 const RotateButtons = ({ name, onRotated }) => {
     const [rotating, setRotating] = useState(false);
