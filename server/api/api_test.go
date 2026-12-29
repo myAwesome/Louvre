@@ -1,14 +1,17 @@
-package main
+package api
 
 import (
 	"bytes"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // testJPEG is landscape, with a white top-left quarter on black.
@@ -151,9 +154,8 @@ func TestFixThumbOrientation(t *testing.T) {
 }
 
 func TestTrashPhotos(t *testing.T) {
-	oldDir, oldThumbs := dir, thumbsDir
-	defer func() { dir, thumbsDir = oldDir, oldThumbs }()
-	dir, thumbsDir = t.TempDir(), t.TempDir()
+	dir, thumbsDir := t.TempDir(), t.TempDir()
+	s := &Server{dir: dir, thumbsDir: thumbsDir}
 	for _, root := range []string{dir, thumbsDir} {
 		os.Mkdir(filepath.Join(root, "y"), 0755)
 		for _, name := range []string{"ok.jpg", "locked.jpg"} {
@@ -169,7 +171,7 @@ func TestTrashPhotos(t *testing.T) {
 		{ID: 4, Name: "../outside.jpg"},
 		{ID: 5, Name: "y"},
 	}
-	gone, errs := trashPhotos(acts, func(paths []string) ([]string, error) {
+	gone, errs := s.trashPhotos(acts, func(paths []string) ([]string, error) {
 		want := []string{filepath.Join(dir, "y", "ok.jpg"), filepath.Join(dir, "y", "locked.jpg")}
 		if !reflect.DeepEqual(paths, want) {
 			t.Fatalf("paths = %v, want %v", paths, want)
@@ -182,5 +184,34 @@ func TestTrashPhotos(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(thumbsDir, "y", "*"))
 	if len(left) != 1 || filepath.Base(left[0]) != "locked.jpg" {
 		t.Fatalf("thumbnails left: %v", left)
+	}
+}
+
+func TestServeAssets(t *testing.T) {
+	dir, thumbsDir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a b.jpg"), testJPEG(t), 0644)
+	os.WriteFile(filepath.Join(dir, "v.mp4"), []byte("video"), 0644)
+	os.WriteFile(filepath.Join(filepath.Dir(dir), "secret.jpg"), testJPEG(t), 0644)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	(&Server{dir: dir, thumbsDir: thumbsDir}).RegisterAssets(r)
+	for path, want := range map[string]int{
+		"/assets/origin/a%20b.jpg":         200,
+		"/assets/300/a%20b.jpg":            200, // rendered on demand
+		"/assets/300/v.mp4":                404,
+		"/assets/origin/":                  404,
+		"/assets/origin/none.jpg":          404,
+		"/assets/origin/%2e%2e/secret.jpg": 400,
+		"/assets/300/%2e%2e%2fsecret.jpg":  400,
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want {
+			t.Errorf("%s: status %d, want %d", path, w.Code, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(thumbsDir, "a b.jpg")); err != nil {
+		t.Error(err)
 	}
 }
