@@ -1,9 +1,9 @@
 import React, {useEffect, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import {assetUrl} from '../assets';
+import Thumb from './Thumb';
 
 const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
-const FOLDER = "300"
 
 const formatSize = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 const getMarks = (item) => ["like", "gp", "nomad", "book"].filter((mark) => item[mark]);
@@ -57,10 +57,8 @@ const Duplicates = () => {
                             {group.items.map((item) => (
                                 <div key={item.name} className="gallery-card">
                                     <a href={assetUrl("origin", item.name)} target="_blank" rel="noreferrer" title="Open original">
-                                        <div
-                                            className="gallery-thumb"
-                                            style={{ backgroundImage: `url("${assetUrl(FOLDER, item.name)}")` }}
-                                        >
+                                        <div className="gallery-thumb">
+                                            <Thumb name={item.name} />
                                             <span className="gallery-thumb-rank">{item.rank || 0}</span>
                                         </div>
                                     </a>

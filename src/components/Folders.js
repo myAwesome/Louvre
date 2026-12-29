@@ -4,9 +4,9 @@ import Table from 'react-bootstrap/Table';
 import {Link} from "react-router-dom";
 import {useParams} from 'react-router-dom';
 import {assetUrl} from '../assets';
+import {usePreloadedPhotos} from '../usePreloadedPhotos';
 import RotateButtons from './RotateButtons';
-
-const FOLDER = "300"
+import Thumb from './Thumb';
 
 const BreadcrumbLinks = ({ id }) => {
     if (!id) return <Link to="/folders">root</Link>;
@@ -83,6 +83,7 @@ const Folders = () => {
     });
 
     const imageCount = filteredData.length;
+    usePreloadedPhotos(showModal ? filteredData.map((img) => `${path}/${img.name}`) : [], currentImageIndex);
 
     // Re-tagging the open image can drop it from the active filter and shrink the list.
     useEffect(() => {
@@ -227,12 +228,13 @@ const Folders = () => {
                     const ext = img.name.slice(-3).toLowerCase();
                     const isNonJpg = ext !== "jpg";
                     return (
-                        <div key={index} className={`gallery-card${isNonJpg ? " card-non-jpg" : ""}`}>
+                        <div key={key} className={`gallery-card${isNonJpg ? " card-non-jpg" : ""}`}>
                             <div
                                 className="gallery-thumb"
                                 onClick={() => openModal(index)}
-                                style={{ backgroundImage: `url("${assetUrl(FOLDER, key)}")` }}
-                            />
+                            >
+                                <Thumb name={key} />
+                            </div>
                             <div className="card-actions">
                                 {isNonJpg && <span className="card-ext">{ext}</span>}
                                 <span className="card-idx">{index}</span>

@@ -2,9 +2,9 @@ import React, {useEffect, useRef, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import {useParams} from 'react-router-dom';
 import {assetUrl} from '../assets';
+import {usePreloadedPhotos} from '../usePreloadedPhotos';
 import RotateButtons from './RotateButtons';
-
- const FOLDER = "300"
+import Thumb from './Thumb';
 
 const Sandbox = () => {
     const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
@@ -42,6 +42,7 @@ const Sandbox = () => {
     }, [id]);
 
     const images = data.filter(img => !img.is_dir);
+    usePreloadedPhotos(showModal ? images.map((img) => img.name) : [], currentImageIndex);
 
     useEffect(() => {
         const handleKeyDown = (event) => {
@@ -127,12 +128,12 @@ const Sandbox = () => {
                     const ext = img.name.slice(-3).toLowerCase();
                     const isNonJpg = ext !== "jpg";
                     return (
-                        <div key={index} className={`gallery-card${isNonJpg ? " card-non-jpg" : ""}`}>
+                        <div key={img.id} className={`gallery-card${isNonJpg ? " card-non-jpg" : ""}`}>
                             <div
                                 className="gallery-thumb"
                                 onClick={() => openModal(index)}
-                                style={{ backgroundImage: `url("${assetUrl(FOLDER, img.name)}")` }}
                             >
+                                <Thumb name={img.name} />
                                 <span className="gallery-thumb-rank">{action.rank || 0}</span>
                             </div>
                             <div className="card-actions">

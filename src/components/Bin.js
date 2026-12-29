@@ -1,8 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import 'bootstrap/dist/css/bootstrap.min.css';
-import {assetUrl} from '../assets';
-
-const FOLDER = "300"
+import Thumb from './Thumb';
 
 const Bin = () => {
     const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8080';
@@ -75,20 +73,15 @@ const Bin = () => {
                     maxWidth: 1250,
                     margin: "auto"
                 }}>
-                    {data.map((img, index) => (
+                    {data.map((img) => (
                         img.is_dir ? "" : (
-                            <div key={index} style={{
+                            <div key={img.id} style={{
                                 width: "300px",
                                 height: "300px",
                                 cursor: "pointer",
                                 backgroundColor: img.name.slice(-3) !== "jpg" ? "red" : "transparent"
                             }}>
-                                <div style={{
-                                         backgroundImage: `url("${assetUrl(FOLDER, img.name)}")`,
-                                         width: "100%",
-                                         height: "100%",
-                                         backgroundSize: "cover"
-                                     }}/>
+                                <Thumb name={img.name} />
                             </div>
                         )
                     ))}
